@@ -111,8 +111,7 @@ jobs:
           fail_on_unmatched_files: true
 
       # Retain the built binaries as a workflow artifact (debugging / re-download from
-      # the Actions run). This is NOT the hancic-artifacts mirror — that upload is the
-      # "Upload to hancic-artifacts" step below.
+      # the Actions run). The mirror-oss job downloads these and uploads them to OSS.
       - name: Upload workflow artifacts
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
@@ -123,41 +122,49 @@ jobs:
             zhiwei-${{ matrix.target }}.tar.gz.sha256
           retention-days: 30
 
-      # Upload to hancic-artifacts releases/hancic128/zhiwei/ (国内加速)
-      - name: Upload to hancic-artifacts
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          HOST: ${{ secrets.ARTIFACTS_HOST }}
-          USER: ${{ secrets.ARTIFACTS_USER }}
-          PASS: ${{ secrets.ARTIFACTS_PASS }}
-        run: |
-          set -eu
-          f="zhiwei-${{ matrix.target }}.tar.gz"
-          # .sha256 must ride along: install-node.sh fetches the remote checksum to
-          # validate the package and to decide whether the local cache is current.
-          # Without it, verification is silently skipped and every reinstall re-downloads.
-          for name in "$f" "$f.sha256"; do
-            # 上传到版本目录
-            curl -fsS -u "$USER:$PASS" -T "$name" \
-              "https://${HOST}/releases/hancic128/zhiwei/${GITHUB_REF_NAME#v}/${name}"
-            # 同时上传到 latest 目录
-            curl -fsS -u "$USER:$PASS" -T "$name" \
-              "https://${HOST}/releases/hancic128/zhiwei/latest/${name}"
-          done
-          echo "Uploaded $f (+ .sha256) to artifacts.hancic.site/releases/hancic128/zhiwei/${GITHUB_REF_NAME#v}/ and latest/"
+  mirror-oss:
+    name: Mirror release assets to OSS
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      # Upload install.sh to hancic-artifacts public/ (国内可访问)
-      # Only run once, not on every matrix job (install.sh is identical across platforms)
-      - name: Upload install.sh to artifacts
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.target == 'x86_64-unknown-linux-musl'
-        env:
-          HOST: ${{ secrets.ARTIFACTS_HOST }}
-          USER: ${{ secrets.ARTIFACTS_USER }}
-          PASS: ${{ secrets.ARTIFACTS_PASS }}
-        run: |
-          set -eu
-          # 安装脚本直接 PUT 到 public 目录（匿名可读）
-          curl -fsS -u "$USER:$PASS" -T scripts/install.sh \
-            "https://${HOST}/public/install.sh"
-          echo "Uploaded install.sh to artifacts.hancic.site/public/install.sh"
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: zhiwei-*
+          path: ./_artifacts
+          merge-multiple: true
 
+      - name: Flatten artifacts to repo root
+        run: |
+          find ./_artifacts -type f -exec mv -t . {} +
+          rm -rf ./_artifacts
+          ls -la *.tar.gz *.sha256 2>/dev/null | head -20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install oss2
+        run: pip install oss2
+
+      - name: Upload binaries and scripts to OSS
+        env:
+          OSS_ENDPOINT: https://oss-cn-beijing.aliyuncs.com
+          OSS_BUCKET: hancic-public-artifacts
+          OSS_KEY_PREFIX: hancic128/zhiwei
+          OSS_FILE_PATTERN: 'zhiwei-*.tar.gz zhiwei-*.tar.gz.sha256'
+          OSS_EXTRA_PATHS: scripts
+          OSS_VERSION_TAG: ${{ github.ref_name }}
+          OSS_INCLUDE_LATEST: 'true'
+          OSS_MAKE_PUBLIC: 'true'
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: python .github/scripts/upload.py
