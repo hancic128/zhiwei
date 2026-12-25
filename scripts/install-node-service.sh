@@ -371,7 +371,7 @@ SyslogIdentifier=zhiwei-node
 
 NoNewPrivileges=true
 ProtectSystem=strict
-# read-only instead of true: the default cert scan paths include /root/nginx-certs;
+# read-only instead of true: cert scan paths can point under /root (e.g. /root/nginx-certs);
 # ProtectHome=true would mount /root as an empty directory → those certs would never be found (and no error would be raised).
 ProtectHome=read-only
 PrivateTmp=true

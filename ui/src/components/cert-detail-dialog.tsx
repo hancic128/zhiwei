@@ -11,7 +11,7 @@ import { copyText, formatTime } from "@/lib/utils";
 export interface CertDetailTarget extends CertInfo {
   hostname: string;
   nodeId: string;
-  /** Matched certificate path source (empty = built-in scan) */
+  /** Matched certificate path source (empty = node-side scan, not from a console source) */
   sourcePath: string | null;
 }
 
@@ -86,7 +86,7 @@ export function CertDetailDialog({
     },
     {
       label: t("certs.sources.colPath"),
-      value: cert.sourcePath ?? t("certs.sources.builtin"),
+      value: cert.sourcePath ?? t("certs.sources.nodeScan"),
     },
   ];
 

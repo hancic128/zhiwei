@@ -74,7 +74,11 @@ struct Args {
     #[arg(long, default_value_t = 300, env = "ZHIWEI_INVENTORY_INTERVAL")]
     inventory_interval: u64,
 
-    /// Cert scan globs, comma-separated; empty uses built-in default locations
+    /// Cert scan globs, comma-separated.
+    ///
+    /// Empty (the default) means "only scan the paths the console configured" -- there is no
+    /// built-in scan any more. List paths explicitly to add node-local locations, e.g.
+    /// `ZHIWEI_CERT_GLOBS=/etc/letsencrypt/live/*/cert.pem,/root/nginx-certs/*.pem`.
     #[arg(long, env = "ZHIWEI_CERT_GLOBS", default_value = "")]
     cert_globs: String,
 
@@ -197,16 +201,16 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move { probes::run_loop(m, s, id).await });
     }
 
-    // Cert scan locations: the **union** of the default globs and the user-provided
-    // ZHIWEI_CERT_GLOBS / --cert-globs. The old behavior was "user input fully
-    // replaces defaults" — but the default globs already cover Let's Encrypt,
-    // nginx self-managed dirs and other common locations, and 99% of the time users
-    // pass custom paths to "add a few more places", not "I don't want the defaults".
-    // The replace semantics burned us once: a Silicon Valley node had certs in
-    // /root/nginx-certs/, and after configuring --cert-globs the default locations
-    // stopped being scanned. Same-path dedup is handled by `by_path` inside
-    // `certs::scan_entries` (first writer wins); we don't dedup here.
-    let cert_globs: Vec<String> = certs::merge_globs(&args.cert_globs);
+    // Cert scan locations: **only** what the operator configured.
+    //
+    // The node used to merge a hard-coded default list (Let's Encrypt / nginx / system trust
+    // store) with ZHIWEI_CERT_GLOBS. That default list is gone: on a RHEL-style host the
+    // system trust store matched hundreds of root CA certificates, which buried the handful
+    // of certificates that actually matter and inflated every snapshot. The console's cert
+    // sources plus an explicit `ZHIWEI_CERT_GLOBS` cover the same ground without the noise.
+    // Same-path dedup is handled by `by_path` inside `certs::scan_entries` (first writer
+    // wins); we don't dedup here.
+    let cert_globs: Vec<String> = certs::parse_globs(&args.cert_globs);
 
     telemetry_loop(
         &monitor,
@@ -877,8 +881,8 @@ async fn send_inventory(
     cert_globs: &[String],
     sys: &sysinfo::System,
 ) -> anyhow::Result<()> {
-    // Pull cert path config before each snapshot: if unreachable, fall back to local
-    // baseline — don't let "monitor glitched for a moment" become "this machine's certs vanished"
+    // Pull cert path config before each snapshot: if unreachable, fall back to the
+    // node-local globs — don't let "monitor glitched for a moment" become "this machine's certs vanished"
     let cert_sources = fetch_cert_sources(monitor, state, node_id).await;
     let report = build_inventory(
         node_id,
@@ -944,7 +948,7 @@ async fn fetch_cert_sources(
     match result {
         Ok(sources) => sources,
         Err(e) => {
-            tracing::debug!(error = %e, "Failed to fetch cert config, using local baseline paths only");
+            tracing::debug!(error = %e, "Failed to fetch cert config, using node-local globs only");
             Vec::new()
         }
     }

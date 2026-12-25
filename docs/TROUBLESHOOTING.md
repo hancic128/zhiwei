@@ -170,17 +170,28 @@ Alerts are deduplicated by `(rule_id, node_id)` for metric rules, or by `source_
 
 ### Certificate scan finds nothing
 
-1. **Add cert sources**: Certificates aren't discovered automatically. Add scan paths:
+Certificates are only scanned where you point the agent at them — there is **no built-in
+scan** anymore. The old default locations (Let's Encrypt, `/etc/nginx/ssl`, the system trust
+store) were removed because they flooded the list with system root CAs.
+
+1. **Add cert sources**: add scan paths in the console (Certificates → Certificate paths →
+   Add path), or via API:
 ```sh
 curl -X POST https://<monitor>/v1/cert-sources \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
-  -d '{"node_id":"<node-uuid>","paths":["/etc/ssl/certs","/var/www/.well-known/acme-challenge"]}'
+  -d '{"node_id":"<node-uuid>","path":"/etc/letsencrypt/live"}'
 ```
 
-2. **Check node enrollment**: Cert sources require an enrolled node
+2. **Or configure node-local globs**: set `ZHIWEI_CERT_GLOBS` (comma-separated) in
+   `/etc/zhiwei/node.env`, then `systemctl restart zhiwei-node`:
+```sh
+ZHIWEI_CERT_GLOBS="/etc/letsencrypt/live/*/cert.pem,/root/nginx-certs/*.pem"
+```
 
-3. **File permissions**: Node must have read access to the certificate directories
+3. **Check node enrollment**: Cert sources require an enrolled node
+
+4. **File permissions**: Node must have read access to the certificate directories
 
 ### Certificate alert not firing
 

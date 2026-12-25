@@ -650,7 +650,7 @@ export function Certificates() {
                       </Td>
                       <Td className="hidden xl:table-cell">
                         <span className="text-xs text-ink-500">
-                          {src ?? t("certs.sources.builtin")}
+                          {src ?? t("certs.sources.nodeScan")}
                         </span>
                       </Td>
                       <Td className="hidden lg:table-cell">
