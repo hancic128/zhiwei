@@ -221,6 +221,24 @@ Node local state:
 | `ops.pub` | Ops control-plane public key | TOFU on enroll |
 | `ca.crt.pem` | Monitor CA certificate | Self-hosted only |
 
+### Certificate scanning
+
+A node reports **only** the certificates you point it at — there is no built-in scan:
+
+| Where | How | Scope |
+| --- | --- | --- |
+| Console | Certificates → Certificate paths → Add path | One node, or all nodes |
+| Node | `ZHIWEI_CERT_GLOBS=/etc/letsencrypt/live/*/cert.pem` (comma-separated globs) | That node only |
+
+The previous hard-coded default locations (Let's Encrypt, `/etc/nginx/ssl`, the system
+trust store `/etc/pki/tls/certs`) were removed: on a RHEL-style host the trust store alone
+matched hundreds of root CA certificates, which buried the handful that matter and inflated
+every snapshot. To keep the old behaviour, list the paths explicitly:
+
+```sh
+ZHIWEI_CERT_GLOBS="/etc/letsencrypt/live/*/cert.pem,/etc/letsencrypt/live/*/fullchain.pem,/etc/nginx/ssl/*.crt,/etc/nginx/ssl/*.pem"
+```
+
 ---
 
 ## Enrollment via Console

@@ -4,7 +4,13 @@
 //!   1. **Console-configured cert paths** (`GET /v1/cert-config`) -- each with `source_id`,
 //!      matched certs carry this id back, server uses it to determine "which source this belongs to"
 //!      and send expiry notifications;
-//!   2. **Local baseline** (`--cert-globs` or built-in default locations) -- `source_id` is empty.
+//!   2. **Node-local globs** (`--cert-globs` / `ZHIWEI_CERT_GLOBS`) -- `source_id` is empty.
+//!
+//! **No built-in scan.** A node reports only what the console asked for plus the globs the
+//! operator configured. The old hard-coded default locations (Let's Encrypt / nginx / system
+//! trust store) were removed: on a RHEL-style host the system trust store alone matched
+//! hundreds of root CA certificates and buried the certificates that actually matter.
+//! Operators who want the old behaviour list those paths explicitly in `ZHIWEI_CERT_GLOBS`.
 //!
 //! Only does "discovery + parsing", no renewal involved (ACME in P2-4 later phases).
 
@@ -28,27 +34,16 @@ pub struct ScanEntry {
     pub error: String,
 }
 
-/// Default scan locations: covers Let's Encrypt, nginx self-managed directories, and common system cert directories.
-/// Note: /etc/ssl/certs and similar system trust stores have hundreds of root certs, not scanned by default.
-pub const DEFAULT_GLOBS: &[&str] = &[
-    "/etc/letsencrypt/live/*/cert.pem",
-    "/etc/letsencrypt/live/*/fullchain.pem",
-    "/etc/nginx/ssl/*.crt",
-    "/etc/nginx/ssl/*.pem",
-    "/etc/pki/tls/certs/*.crt",
-    "/etc/pki/tls/certs/*.pem",
-];
-
-/// Merge scan: server sources first (same path prioritized by source), local baseline after.
+/// Merge scan: server sources first (same path prioritized by source), node-local globs after.
 /// Results deduplicated by cert path (same path matched by multiple globs reported only once).
-pub fn scan_with_sources(sources: &[CertSourceSpec], baseline_globs: &[String]) -> Vec<CertInfo> {
+pub fn scan_with_sources(sources: &[CertSourceSpec], node_globs: &[String]) -> Vec<CertInfo> {
     let mut patterns: Vec<(String, String)> = Vec::new();
     for s in sources {
         for p in zhiwei_common::certpath::expand(&s.path) {
             patterns.push((p, s.id.clone()));
         }
     }
-    patterns.extend(baseline_patterns(baseline_globs));
+    patterns.extend(node_glob_patterns(node_globs));
     scan_entries(&patterns)
         .into_values()
         .map(|e| e.info)
@@ -58,25 +53,21 @@ pub fn scan_with_sources(sources: &[CertSourceSpec], baseline_globs: &[String]) 
 /// "Test" use: expand one path and actually scan it, return parsing failure reason too.
 pub fn scan_path(path: &str) -> (Vec<String>, Vec<ScanEntry>) {
     let patterns = zhiwei_common::certpath::expand(path);
-    let entries = scan_entries(&baseline_patterns(&patterns));
+    let entries = scan_entries(&node_glob_patterns(&patterns));
     (patterns, entries.into_values().collect())
 }
 
-/// Merge default globs with user-provided globs: defaults first, user appends after.
+/// Parse the operator-provided glob list (`--cert-globs` / `ZHIWEI_CERT_GLOBS`).
 ///
-/// Same path deduplicated by "first wins" in `scan_entries`, so no deduplication here.
-/// Empty user input treated as "only scan default locations" -- not "scan nothing".
-pub fn merge_globs(user_csv: &str) -> Vec<String> {
-    let mut out: Vec<String> = DEFAULT_GLOBS.iter().map(|s| (*s).to_string()).collect();
-    if !user_csv.trim().is_empty() {
-        out.extend(
-            user_csv
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-        );
-    }
-    out
+/// Comma-separated, whitespace trimmed, empty segments dropped. **No built-in locations are
+/// added**: an empty list means "scan nothing beyond what the console configured", which is
+/// the whole point of dropping the old defaults -- a node that scans nothing reports nothing.
+pub fn parse_globs(user_csv: &str) -> Vec<String> {
+    user_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Scan by (pattern, `source_id`), deduplicate by path; same path first match wins (source prioritized).
@@ -141,8 +132,8 @@ fn record_cert(by_path: &mut BTreeMap<String, ScanEntry>, path: &str, source_id:
     }
 }
 
-/// Baseline globs (no source attribution: local default locations and `--cert-globs`)
-fn baseline_patterns(globs: &[String]) -> Vec<(String, String)> {
+/// Node-local globs (no source attribution: `--cert-globs` / `ZHIWEI_CERT_GLOBS`)
+fn node_glob_patterns(globs: &[String]) -> Vec<(String, String)> {
     globs.iter().map(|g| (g.clone(), String::new())).collect()
 }
 
@@ -265,9 +256,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Server source takes priority: when same path matched by source and baseline, `source_id` is from source
+    /// Server source takes priority: when same path matched by source and node-local glob,
+    /// `source_id` is from source
     #[test]
-    fn source_id_wins_over_baseline() {
+    fn source_id_wins_over_node_glob() {
         let dir = tmpdir("src");
         let pair = rcgen::generate_simple_self_signed(vec!["src.test".to_string()]).unwrap();
         let file = dir.join("a.crt");
@@ -277,41 +269,32 @@ mod tests {
             id: "src-1".to_string(),
             path: dir.to_string_lossy().to_string(),
         }];
-        let baseline = vec![format!("{}/*.crt", dir.to_string_lossy())];
-        let certs = scan_with_sources(&sources, &baseline);
+        let node_globs = vec![format!("{}/*.crt", dir.to_string_lossy())];
+        let certs = scan_with_sources(&sources, &node_globs);
         assert_eq!(certs.len(), 1);
         assert_eq!(certs[0].source_id, "src-1");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `--cert-globs` / `ZHIWEI_CERT_GLOBS` changed to append instead of replace default locations.
-    /// Default locations already cover Let's Encrypt / nginx self-managed directories, etc.;
-    /// users configuring custom paths 99% of the time want to add a few extra places,
-    /// let them keep the defaults.
+    /// `--cert-globs` / `ZHIWEI_CERT_GLOBS` is the **only** glob source: no built-in
+    /// locations are prepended anymore. An empty value means "scan nothing beyond the
+    /// console-configured sources" -- the old behaviour (defaults always merged in) turned
+    /// every RHEL-style host into a wall of system root CA certificates.
     #[test]
-    fn merge_globs_appends_user_to_defaults() {
-        let merged = merge_globs("/opt/custom/*.pem");
-        let default_count = DEFAULT_GLOBS.len();
-        assert_eq!(
-            merged.len(),
-            default_count + 1,
-            "user glob should append after defaults"
-        );
-        assert_eq!(merged[0], DEFAULT_GLOBS[0], "default globs first");
-        assert_eq!(
-            merged.last().unwrap(),
-            "/opt/custom/*.pem",
-            "user glob at end"
-        );
+    fn parse_globs_uses_only_user_input() {
+        let parsed = parse_globs("/opt/custom/*.pem");
+        assert_eq!(parsed, vec!["/opt/custom/*.pem".to_string()]);
 
         // Multiple user globs comma-separated, empty segments dropped
-        let merged = merge_globs("/opt/a/*.pem, ,/opt/b/*.crt");
-        assert_eq!(merged.len(), default_count + 2);
-        assert!(merged.ends_with(&["/opt/a/*.pem".to_string(), "/opt/b/*.crt".to_string()]));
+        let parsed = parse_globs("/opt/a/*.pem, ,/opt/b/*.crt");
+        assert_eq!(
+            parsed,
+            vec!["/opt/a/*.pem".to_string(), "/opt/b/*.crt".to_string()]
+        );
 
-        // Empty = only scan defaults (not "scan nothing")
-        let merged = merge_globs("");
-        assert_eq!(merged.len(), default_count);
+        // Empty = no glob scanning at all (not "the default locations")
+        assert!(parse_globs("").is_empty());
+        assert!(parse_globs("  ,  ").is_empty());
     }
 }

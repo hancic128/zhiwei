@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-25
+
+### Changed
+
+- **Certificate scanning no longer has a built-in scan.** A node used to always scan a
+  hard-coded list of locations (Let's Encrypt, `/etc/nginx/ssl`, the system trust store
+  `/etc/pki/tls/certs`) *in addition* to the paths configured in the console. On a
+  RHEL-style host the trust store alone matched hundreds of root CA certificates: they
+  buried the certificates that actually matter, inflated every inventory snapshot and
+  made the certificate page useless. Certificates now come **only** from the console's
+  certificate paths plus an explicit `ZHIWEI_CERT_GLOBS` / `--cert-globs` list — an empty
+  list means "scan nothing beyond the console". Operators who want the old behaviour
+  list the paths explicitly (see docs/DEPLOY.md → Certificate scanning). The console
+  labels certificates that have no console source as "node-side scan".
+
 ### Fixed
 
 - **Docker healthcheck no longer reports a false "unhealthy".** The runtime
