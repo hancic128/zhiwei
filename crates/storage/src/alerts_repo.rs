@@ -1021,11 +1021,11 @@ impl AlertsRepo {
         let inherited = inherited_silence.flatten();
         let carry_forward = matches!(inherited, Some(t) if t > now);
         let r = sqlx::query(
-            r#"INSERT INTO alerts
+            "INSERT INTO alerts
                (rule_id, rule_name, node_id, hostname, severity, metric, op, threshold, value,
                 message, started_at_unix_nano, silenced_until_unix_nano, source, source_ref)
                VALUES (0, 'Node Offline', ?, ?, ?, 'host.online', 'eq', 0, 0, ?, ?,
-                       ?, 'node_offline', ?)"#,
+                       ?, 'node_offline', ?)",
         )
         .bind(node_id)
         .bind(hostname)
@@ -1327,22 +1327,29 @@ impl AlertsRepo {
         Ok(r.rows_affected() > 0)
     }
 
-    /// A 组用：按 alert_id 读 silenced_until。给已有 alerts 行的告警发送前查。
-    /// 行不存在或字段为 NULL 都返回 None。
+    /// A 组用：按 `alert_id` 读 `silenced_until`。给已有 alerts 行的告警发送前查。
+    /// 行不存在或字段为 NULL 都返回 `None`。
+    ///
+    /// # Errors
+    ///
+    /// Returns `sqlx::Error` if the query fails.
     pub async fn silenced_until_for_alert(&self, alert_id: i64) -> anyhow::Result<Option<i64>> {
-        let v: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT silenced_until_unix_nano FROM alerts WHERE id = ?",
-        )
-        .bind(alert_id)
-        .fetch_optional(&self.pool)
-        .await?;
+        let v: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT silenced_until_unix_nano FROM alerts WHERE id = ?")
+                .bind(alert_id)
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(v.flatten())
     }
 
     /// B 组·节点上线通知用：返回该节点最近一条 `source = 'node_offline'`
-    /// 告警（不论 resolved 与否）的 silenced_until。
+    /// 告警（不论 resolved 与否）的 `silenced_until`。
     /// 语义：用户在节点离线告警上点过静默，节点恢复时上线通知也该一起静默。
-    /// 该节点没离线过、或从未被静默过，都返回 None。
+    /// 该节点没离线过、或从未被静默过，都返回 `None`。
+    ///
+    /// # Errors
+    ///
+    /// Returns `sqlx::Error` if the query fails.
     pub async fn silenced_until_for_node_offline(
         &self,
         node_id: &str,
@@ -1358,7 +1365,11 @@ impl AlertsRepo {
         Ok(v.flatten())
     }
 
-    /// B 组·容器启动通知用：与 node_offline 同语义，针对 `source = 'container'`。
+    /// B 组·容器启动通知用：与 `node_offline` 同语义，针对 `source = 'container'`。
+    ///
+    /// # Errors
+    ///
+    /// Returns `sqlx::Error` if the query fails.
     pub async fn silenced_until_for_container(
         &self,
         container_id: &str,
@@ -1375,12 +1386,13 @@ impl AlertsRepo {
     }
 
     /// B 组·服务探针恢复通知用：读该 probe 最近一条 `source = 'probe'`
-    /// 告警的 silenced_until。恢复通知在原 DOWN 告警 resolve 之后发，
-    /// 没有现成 alert_id 拿，反查"同一探针最近一条 probe 告警"。
-    pub async fn silenced_until_for_probe(
-        &self,
-        probe_id: &str,
-    ) -> anyhow::Result<Option<i64>> {
+    /// 告警的 `silenced_until`。恢复通知在原 DOWN 告警 resolve 之后发，
+    /// 没有现成 `alert_id` 拿，反查“同一探针最近一条 probe 告警”。
+    ///
+    /// # Errors
+    ///
+    /// Returns `sqlx::Error` if the query fails.
+    pub async fn silenced_until_for_probe(&self, probe_id: &str) -> anyhow::Result<Option<i64>> {
         let v: Option<Option<i64>> = sqlx::query_scalar(
             "SELECT silenced_until_unix_nano FROM alerts
              WHERE source = 'probe' AND source_ref = ?
@@ -2080,11 +2092,21 @@ mod silence_lookup_tests {
         let pool = fresh_pool().await;
         let repo = AlertsRepo::new(pool.clone());
         let first = repo
-            .open_container_alert("cid-1", "Container stopped", "n1", "host-a", "warning", "stopped", 100)
+            .open_container_alert(
+                "cid-1",
+                "Container stopped",
+                "n1",
+                "host-a",
+                "warning",
+                "stopped",
+                100,
+            )
             .await
             .unwrap();
         repo.silence_alert(first, 600).await.unwrap();
-        repo.resolve_open_container_alerts("cid-1", 200).await.unwrap();
+        repo.resolve_open_container_alerts("cid-1", 200)
+            .await
+            .unwrap();
         assert_eq!(
             repo.silenced_until_for_container("cid-1").await.unwrap(),
             Some(600)
@@ -2119,10 +2141,7 @@ mod silence_lookup_tests {
     #[tokio::test]
     async fn silenced_until_for_probe_returns_none_when_no_alert() {
         let repo = AlertsRepo::new(fresh_pool().await);
-        assert_eq!(
-            repo.silenced_until_for_probe("px").await.unwrap(),
-            None
-        );
+        assert_eq!(repo.silenced_until_for_probe("px").await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -2135,10 +2154,7 @@ mod silence_lookup_tests {
             .unwrap();
         repo.silence_alert(off, 500).await.unwrap();
 
-        assert_eq!(
-            repo.silenced_until_for_probe("p1").await.unwrap(),
-            None
-        );
+        assert_eq!(repo.silenced_until_for_probe("p1").await.unwrap(), None);
     }
 
     /// 端到端：每个 source 走一遍"开告警 → 静默 → 用对应 lookup 查到"。
@@ -2167,7 +2183,10 @@ mod silence_lookup_tests {
             .await
             .unwrap();
         repo.silence_alert(rule_id, 500).await.unwrap();
-        assert_eq!(repo.silenced_until_for_alert(rule_id).await.unwrap(), Some(500));
+        assert_eq!(
+            repo.silenced_until_for_alert(rule_id).await.unwrap(),
+            Some(500)
+        );
 
         // 2) 探针告警（按 probe_id 查）
         let probe_id = repo
@@ -2175,7 +2194,10 @@ mod silence_lookup_tests {
             .await
             .unwrap();
         repo.silence_alert(probe_id, 600).await.unwrap();
-        assert_eq!(repo.silenced_until_for_probe("p1").await.unwrap(), Some(600));
+        assert_eq!(
+            repo.silenced_until_for_probe("p1").await.unwrap(),
+            Some(600)
+        );
 
         // 3) 节点离线告警（按 node_id 查）
         let off_id = repo
@@ -2190,7 +2212,15 @@ mod silence_lookup_tests {
 
         // 4) 容器告警（按 container_id 查）
         let cont_id = repo
-            .open_container_alert("cid-1", "Container stopped", "n1", "host-a", "warning", "stopped", 400)
+            .open_container_alert(
+                "cid-1",
+                "Container stopped",
+                "n1",
+                "host-a",
+                "warning",
+                "stopped",
+                400,
+            )
             .await
             .unwrap();
         repo.silence_alert(cont_id, 800).await.unwrap();

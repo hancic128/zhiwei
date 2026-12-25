@@ -422,7 +422,9 @@ async fn fire_metric_alert(
         String::new()
     };
     let message = format!("{label} {sym}{threshold}{unit} (current: {value:.1}{unit}{duration})");
-    let Some(alert_id) = open_metric_alert(repo, rule, node_id, hostname, value, &message, now, since).await else {
+    let Some(alert_id) =
+        open_metric_alert(repo, rule, node_id, hostname, value, &message, now, since).await
+    else {
         return;
     };
     let facts = AlertFacts {
@@ -546,7 +548,7 @@ pub fn notify_admin_action(state: &AppState, action: &str, entity: &str, name: &
 }
 
 /// Silence key: 8 notify call sites each represent a different "which alert instance am I".
-/// A-group (with an alerts row) uses AlertId; B-group (no row / just resolved) reverse-queries
+/// A-group (with an alerts row) uses `AlertId`; B-group (no row / just resolved) reverse-queries
 /// the most recent alert for that resource.
 enum SilenceKey<'a> {
     AlertId(i64),
@@ -558,7 +560,7 @@ enum SilenceKey<'a> {
 /// Single gate before notify: returns true when silenced, caller should skip notify + log debug.
 /// DB errors are fail-open (`unwrap_or(None)`) — a silence lookup failure must not also block
 /// the alert itself.
-async fn is_silenced_for<'a>(repo: &AlertsRepo, key: SilenceKey<'a>, now: i64) -> bool {
+async fn is_silenced_for(repo: &AlertsRepo, key: SilenceKey<'_>, now: i64) -> bool {
     let until = match key {
         SilenceKey::AlertId(id) => repo.silenced_until_for_alert(id).await,
         SilenceKey::Node(node) => repo.silenced_until_for_node_offline(node).await,
@@ -991,6 +993,7 @@ pub async fn on_probe_transition(
 
 /// Probe returned to `ok`: close any open alert, then (if the `service_online` toggle allows)
 /// push a "back online" notification.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_probe_recovered(
     state: &AppState,
     repo: &AlertsRepo,
@@ -1068,6 +1071,7 @@ async fn notify_probe_joined(
 }
 
 /// Probe transitioned to `down`: if the `service_offline` toggle allows, open an alert and notify.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_probe_down(
     state: &AppState,
     repo: &AlertsRepo,
@@ -1613,6 +1617,7 @@ fn cert_message(
 }
 
 /// Open a fresh cert alert and push the notification.
+#[allow(clippy::cognitive_complexity)]
 #[allow(clippy::too_many_arguments)]
 async fn open_cert_alert(
     state: &AppState,
@@ -1904,6 +1909,7 @@ pub async fn on_container_events(
 }
 
 /// Container stopped: open a `source = container` alert and notify.
+#[allow(clippy::cognitive_complexity)]
 #[allow(clippy::too_many_arguments)] // event payload + node context; wrapping adds no clarity
 async fn handle_container_stopped(
     state: &AppState,
@@ -1957,6 +1963,7 @@ async fn handle_container_stopped(
 }
 
 /// Container started: close the unresolved stopped alert, then (per toggle) notify.
+#[allow(clippy::cognitive_complexity)]
 #[allow(clippy::too_many_arguments)] // event payload + node context; wrapping adds no clarity
 async fn handle_container_started(
     state: &AppState,
